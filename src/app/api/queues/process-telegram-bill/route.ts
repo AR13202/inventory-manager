@@ -5,7 +5,7 @@ import { extractPdfText, parseFixedSalesInvoice } from "@/lib/botBills/fixedInvo
 
 type JobMessage = { orgId: string; jobId: string };
 export const maxDuration = 300;
-export const POST = handleCallback(async ({ orgId, jobId }: JobMessage) => {
+const queueCallback = handleCallback(async ({ orgId, jobId }: JobMessage) => {
   const ref = adminDb.collection("organizations").doc(orgId).collection("telegramBillJobs").doc(jobId);
   const snapshot = await ref.get();
   if (!snapshot.exists || snapshot.data()?.status !== "queued") return;
@@ -29,3 +29,10 @@ export const POST = handleCallback(async ({ orgId, jobId }: JobMessage) => {
     throw error;
   }
 });
+
+// Next.js validates route exports against the standard Web Request signature.
+// @vercel/queue supports that signature, but its broader callback union cannot
+// be exported directly from an App Router route under Next 16.
+export async function POST(request: Request) {
+  return queueCallback(request);
+}

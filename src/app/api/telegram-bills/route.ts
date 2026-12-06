@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { send } from "@vercel/queue";
-import { adminDb } from "@/lib/server/firebaseAdmin";
+import { getAdminDb } from "@/lib/server/firebaseAdmin";
 import { createBillJob, getLinkedOrganizations, linkTokenHash } from "@/lib/telegramBills";
 import { telegramBillsConfig } from "@/lib/server/telegramBillsConfig";
 
@@ -22,6 +22,7 @@ export async function POST(request: NextRequest) {
   const message = update.message;
   if (message?.text?.startsWith("/start link_")) {
     const token = message.text.slice("/start link_".length).trim();
+    const adminDb = getAdminDb();
     const ref = adminDb.collection("telegramLinkTokens").doc(linkTokenHash(token));
     const snap = await ref.get();
     if (!snap.exists || snap.data()?.usedAt || (snap.data()?.expiresAt as Timestamp).toMillis() < Date.now()) { await reply(message.chat.id, "This linking request is invalid or expired. Create a new link from InvPro."); return NextResponse.json({ ok: true }); }
@@ -33,7 +34,7 @@ export async function POST(request: NextRequest) {
   }
   const chatId = message?.chat.id || update.callback_query?.message?.chat.id;
   if (!chatId) return NextResponse.json({ ok: true });
-  const link = await adminDb.collection("telegramBillsLinks").doc(String(chatId)).get();
+  const link = await getAdminDb().collection("telegramBillsLinks").doc(String(chatId)).get();
   if (!link.exists || link.data()?.status !== "active") { await reply(chatId, "Link your InvPro account first from the organization page."); return NextResponse.json({ ok: true }); }
   const linkData = link.data()!;
   if (message?.text === "/org") { await chooseOrg(chatId, linkData.uid); return NextResponse.json({ ok: true }); }

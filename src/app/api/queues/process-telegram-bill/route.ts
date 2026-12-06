@@ -1,12 +1,12 @@
 import { handleCallback } from "@vercel/queue";
-import { adminDb } from "@/lib/server/firebaseAdmin";
+import { getAdminDb } from "@/lib/server/firebaseAdmin";
 import { markJob } from "@/lib/telegramBills";
 import { extractPdfText, parseFixedSalesInvoice } from "@/lib/botBills/fixedInvoiceParser";
 
 type JobMessage = { orgId: string; jobId: string };
 export const maxDuration = 300;
 const queueCallback = handleCallback(async ({ orgId, jobId }: JobMessage) => {
-  const ref = adminDb.collection("organizations").doc(orgId).collection("telegramBillJobs").doc(jobId);
+  const ref = getAdminDb().collection("organizations").doc(orgId).collection("telegramBillJobs").doc(jobId);
   const snapshot = await ref.get();
   if (!snapshot.exists || snapshot.data()?.status !== "queued") return;
   await markJob(orgId, jobId, "processing");

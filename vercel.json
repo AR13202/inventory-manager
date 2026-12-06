@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "src/app/api/queues/process-telegram-bill/route.ts": {
+      "maxDuration": 300,
+      "experimentalTriggers": [{ "type": "queue/v2beta", "topic": "telegram-bill-jobs", "retryAfterSeconds": 60 }]
+    }
+  }
+}

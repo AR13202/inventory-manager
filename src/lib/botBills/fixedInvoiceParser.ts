@@ -12,6 +12,11 @@ const date = (value: string) => {
 };
 
 export async function extractPdfText(bytes: Uint8Array) {
+  const pdfjsWorker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+  const pdfjsGlobal = globalThis as typeof globalThis & { pdfjsWorker?: { WorkerMessageHandler?: unknown } };
+  if (!pdfjsGlobal.pdfjsWorker?.WorkerMessageHandler) {
+    pdfjsGlobal.pdfjsWorker = pdfjsWorker;
+  }
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const document = await pdfjs.getDocument({ data: bytes, useWorkerFetch: false, isEvalSupported: false }).promise;
   const pages: string[] = [];

@@ -38,9 +38,8 @@ export async function markJob(orgId: string, jobId: string, status: TelegramBill
   await adminDb.collection("organizations").doc(orgId).collection("telegramBillJobs").doc(jobId).update({ status, ...updates, updatedAt: FieldValue.serverTimestamp() });
 }
 
-export async function createLinkToken(uid: string, orgId: string) {
-  await assertOrganizationMember(uid, orgId);
+export async function createLinkToken(uid: string) {
   const token = newLinkToken();
-  await getAdminDb().collection("telegramLinkTokens").doc(linkTokenHash(token)).set({ uid, orgId, expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60_000), createdAt: FieldValue.serverTimestamp() });
+  await getAdminDb().collection("telegramLinkTokens").doc(linkTokenHash(token)).set({ uid, expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60_000), createdAt: FieldValue.serverTimestamp() });
   return token;
 }

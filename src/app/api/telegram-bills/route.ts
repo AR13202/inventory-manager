@@ -27,9 +27,10 @@ export async function POST(request: NextRequest) {
     const snap = await ref.get();
     if (!snap.exists || snap.data()?.usedAt || (snap.data()?.expiresAt as Timestamp).toMillis() < Date.now()) { await reply(message.chat.id, "This linking request is invalid or expired. Create a new link from InvPro."); return NextResponse.json({ ok: true }); }
     const data = snap.data()!;
-    await adminDb.collection("telegramBillsLinks").doc(String(message.chat.id)).set({ uid: data.uid, selectedOrgId: data.orgId, linkedAt: FieldValue.serverTimestamp(), status: "active" }, { merge: true });
+    await adminDb.collection("telegramBillsLinks").doc(String(message.chat.id)).set({ uid: data.uid, selectedOrgId: null, linkedAt: FieldValue.serverTimestamp(), status: "active" }, { merge: true });
     await ref.update({ usedAt: FieldValue.serverTimestamp() });
-    await reply(message.chat.id, "Linked successfully. This organization is selected. Send a PDF invoice, or use /org to switch organizations.");
+    await reply(message.chat.id, "Account linked successfully. Choose the organization for your next invoices.");
+    await chooseOrg(message.chat.id, data.uid);
     return NextResponse.json({ ok: true });
   }
   const chatId = message?.chat.id || update.callback_query?.message?.chat.id;
@@ -46,6 +47,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
   if (!message?.document) return NextResponse.json({ ok: true });
+  if (!linkData.selectedOrgId) { await reply(chatId, "Choose an organization first using /org, then send your PDF."); return NextResponse.json({ ok: true }); }
   const document = message.document;
   const maxBytes = telegramBillsConfig.maxPdfBytes();
   if (document.mime_type !== "application/pdf" || !document.file_name?.toLowerCase().endsWith(".pdf")) { await reply(chatId, "Please send a PDF invoice document."); return NextResponse.json({ ok: true }); }

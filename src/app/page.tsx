@@ -8,6 +8,7 @@ import { createOrganization, joinOrganization } from "@/utils/firebaseHelpers/or
 import { PlusCircle, LogIn, Settings, Users, Box, LogOut } from "lucide-react";
 import { logoutUser } from "@/utils/firebaseHelpers/auth";
 import { sendEmailVerification } from "firebase/auth";
+import TelegramBillsLinkButton from "@/components/TelegramBillsLinkButton";
 
 export default function Dashboard() {
   const { user, loading: authLoading } = useAuth();
@@ -119,6 +120,8 @@ export default function Dashboard() {
           <LogOut size={18} style={{ marginRight: '8px' }} /> Sign Out
         </button>
       </header>
+
+      <TelegramBillsLinkButton />
 
       <section style={{ marginTop: '32px' }}>
         <div className="flex-between" style={{ marginBottom: '24px' }}>

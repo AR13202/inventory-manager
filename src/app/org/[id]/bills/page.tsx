@@ -3,9 +3,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso } from "react-virtuoso";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Cpu, Edit, FileText, Filter, Plus, Search, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, CheckCircle2, Cpu, Edit, FileText, Filter, Plus, RefreshCw, Search, Send, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useOrg } from "@/context/OrgContext";
+import { auth } from "@/utils/firebase";
+import type { TelegramBillJobRecord } from "@/types/telegramBills";
 import { addBillItem, BillItem, BillTaxDetail, deleteBillItem, subscribeToBills, updateBillItem } from "@/utils/firebaseHelpers/bills";
 import {
     addCompanyLedgerEntry,
@@ -143,23 +145,28 @@ const recalc = (form: FormState, options: { autoRoundOff?: boolean } = {}) => {
     const grossAmount = (form.products || []).reduce((s, p) => s + parseNumericValue(p.quantity) * parseNumericValue(p.price), 0);
     const taxAmount = (form.taxDetails || []).reduce((s, t) => s + parseNumericValue(t.taxAmount), 0);
     const freight = parseNumericValue(form.freightAndForwardingCharges);
-    
+
     let roundOff = form.roundOff;
     if (options.autoRoundOff) {
         roundOff = calculateAutoRoundOff(grossAmount, taxAmount, form.freightAndForwardingCharges);
     }
-    
+
     const roundOffVal = parseNumericValue(roundOff);
     const amount = Number((grossAmount + taxAmount + freight + roundOffVal).toFixed(2));
     return { grossAmount, taxAmount, roundOff, amount };
 };
 
-const readDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
+const readDataUrl = (file: Blob) => new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
     reader.onerror = () => reject(new Error("Failed to read file."));
     reader.readAsDataURL(file);
 });
+
+const formatReviewWarnings = (reason?: string | string[]) => {
+    if (!reason) return [];
+    return Array.isArray(reason) ? reason.filter(Boolean) : [reason];
+};
 
 const hashFile = async (file: File) => {
     const buffer = await file.arrayBuffer();
@@ -179,6 +186,10 @@ export default function BillsPage() {
     const [bills, setBills] = useState<BillItem[]>([]);
     const [companies, setCompanies] = useState<Company[]>([]);
     const [inventory, setInventory] = useState<InventoryItem[]>([]);
+    const [telegramJobs, setTelegramJobs] = useState<TelegramBillJobRecord[]>([]);
+    const [telegramJobsLoading, setTelegramJobsLoading] = useState(false);
+    const [telegramJobBusyId, setTelegramJobBusyId] = useState<string | null>(null);
+    const [reviewingJob, setReviewingJob] = useState<TelegramBillJobRecord | null>(null);
     const [loading, setLoading] = useState(true);
     const [query, setQuery] = useState("");
     const [billFilter, setBillFilter] = useState<BillFilter>("All");
@@ -205,6 +216,26 @@ export default function BillsPage() {
     const [scannedModel, setScannedModel] = useState("");
     const [showCompanySuggestions, setShowCompanySuggestions] = useState(false);
 
+    const loadTelegramJobs = async (silent = false) => {
+        if (!activeOrg || !user) return;
+        if (!silent) setTelegramJobsLoading(true);
+        try {
+            const token = await auth.currentUser?.getIdToken();
+            if (!token) return;
+            const response = await fetch(`/api/telegram-bills/jobs?orgId=${encodeURIComponent(activeOrg.orgId)}`, {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            const data = await response.json();
+            if (response.ok && Array.isArray(data.jobs)) {
+                setTelegramJobs(data.jobs);
+            }
+        } catch (jobsError) {
+            console.error("Failed to load Telegram bill jobs:", jobsError);
+        } finally {
+            if (!silent) setTelegramJobsLoading(false);
+        }
+    };
+
     useEffect(() => {
         if (!activeOrg || !user) return;
         const unsubBills = subscribeToBills(activeOrg.orgId, (items) => {
@@ -213,12 +244,22 @@ export default function BillsPage() {
         });
         const unsubInventory = subscribeToInventory(activeOrg.orgId, setInventory);
         const unsubCompanies = subscribeToCompanies(activeOrg.orgId, setCompanies);
+        loadTelegramJobs();
         return () => {
             unsubBills();
             unsubInventory();
             unsubCompanies();
         };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeOrg, user]);
+
+    useEffect(() => {
+        if (!telegramJobs.some((job) => job.status === "queued" || job.status === "processing")) return;
+        const timer = window.setInterval(() => {
+            loadTelegramJobs(true);
+        }, 5000);
+        return () => window.clearInterval(timer);
+    }, [telegramJobs, activeOrg?.orgId]);
 
     useEffect(() => {
         const mode = searchParams.get("mode");
@@ -254,9 +295,9 @@ export default function BillsPage() {
             const matchesQuery = !q
                 ? true
                 : (bill.vendorName || "").toLowerCase().includes(q)
-                    || (bill.billNumber || "").toLowerCase().includes(q)
-                    || amountString.includes(q)
-                    || amountFormatted.includes(q);
+                || (bill.billNumber || "").toLowerCase().includes(q)
+                || amountString.includes(q)
+                || amountFormatted.includes(q);
             return matchesFilter && matchesFromDate && matchesToDate && matchesQuery;
         }).sort((a, b) => {
             if (billSort === "dateAsc" || billSort === "dateDesc") {
@@ -324,6 +365,7 @@ export default function BillsPage() {
     const openNew = () => {
         setEditingId(null);
         setSelectedId(null);
+        setReviewingJob(null);
         setForm(emptyForm());
         setParsedCompanies(null);
         setPreviewSrc("");
@@ -337,6 +379,7 @@ export default function BillsPage() {
         setShowForm(false);
         setEditingId(null);
         setSelectedId(null);
+        setReviewingJob(null);
         setForm(emptyForm());
         setParsedCompanies(null);
         setPreviewSrc("");
@@ -347,6 +390,7 @@ export default function BillsPage() {
 
     const openEdit = (bill: BillItem) => {
         setSelectedId(null);
+        setReviewingJob(null);
         setEditingId(bill.id || null);
         setForm({
             ...bill,
@@ -400,7 +444,7 @@ export default function BillsPage() {
                 products[index].category = found.category || "Trade";
             }
         }
-        
+
         // Freight is part of the taxable value, together with product totals.
         const taxableAmount = getTaxableAmount(products, form.freightAndForwardingCharges);
         const updatedTaxDetails = recalculateTaxDetails(form.taxDetails, taxableAmount);
@@ -557,7 +601,7 @@ export default function BillsPage() {
                 const file = files[i];
                 const fileHash = await hashFile(file);
 
-                if (bills.some((bill) => bill.fileHash === fileHash && bill.id !== editingId) || 
+                if (bills.some((bill) => bill.fileHash === fileHash && bill.id !== editingId) ||
                     newPhotos.some((photo) => photo.hash === fileHash)) {
                     setError("One of the selected files has already been uploaded as a duplicate.");
                     continue;
@@ -601,7 +645,15 @@ export default function BillsPage() {
         setError("");
 
         try {
-            const urls = photos.map((p) => p.url);
+            const urls = await Promise.all(
+                photos.map(async (p) => {
+                    if (p.url.startsWith("data:")) return p.url;
+                    const response = await fetch(p.url);
+                    if (!response.ok) throw new Error("Failed to load attached bill file for scanning.");
+                    const blob = await response.blob();
+                    return readDataUrl(blob);
+                })
+            );
             const parsed = await scanReceipt(urls, (phase, model) => {
                 setScanProgress(phase);
                 if (model) setCurrentModel(model);
@@ -656,6 +708,145 @@ export default function BillsPage() {
             setScanning(false);
             setScanProgress("");
             setCurrentModel("");
+        }
+    };
+
+    const updateTelegramJob = async (
+        jobId: string,
+        payload: { action: "attach_file" | "complete" | "reject" | "retry"; billId?: string; billNumber?: string }
+    ) => {
+        if (!activeOrg) throw new Error("Organization is not available.");
+        const token = await auth.currentUser?.getIdToken();
+        if (!token) throw new Error("Please sign in again.");
+        const response = await fetch(`/api/telegram-bills/jobs/${encodeURIComponent(jobId)}`, {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ orgId: activeOrg.orgId, ...payload })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Unable to update Telegram bill job.");
+        return data.job as TelegramBillJobRecord;
+    };
+
+    const openTelegramReview = async (job: TelegramBillJobRecord) => {
+        setTelegramJobBusyId(job.id);
+        setError("");
+        try {
+            let activeJob = job;
+            if (!activeJob.photoPublicId) {
+                activeJob = await updateTelegramJob(job.id, { action: "attach_file" });
+                setTelegramJobs((current) => current.map((item) => (item.id === activeJob.id ? activeJob : item)));
+            }
+
+            const draft = activeJob.draft;
+            const draftProducts = draft?.products?.length
+                ? draft.products.map((item) => {
+                    const found = inventory.find((inv) => inv.name.toLowerCase() === String(item.name || "").toLowerCase());
+                    return {
+                        name: item.name || "",
+                        quantity: toFormNumber(item.quantity || 1),
+                        unit: item.unit || found?.unit || "",
+                        price: toFormNumber(item.price || 0),
+                        hsn: item.hsn || found?.hsn || "",
+                        category: item.category || found?.category || "Trade"
+                    };
+                })
+                : [{ name: "", quantity: "", unit: "", price: "", hsn: "", category: "Trade" }];
+
+            const draftTaxAmount = Number(draft?.taxAmount || 0);
+            const draftGrossAmount = Number(draft?.grossAmount || 0);
+            const taxDetails: BillTaxDetail[] = draft?.taxDetails?.length
+                ? draft.taxDetails.map((tax) => ({
+                    taxType: tax.taxType || "Tax",
+                    taxPercentage: toFormNumber(tax.taxPercentage || 0),
+                    taxAmount: toFormNumber(tax.taxAmount || 0)
+                }))
+                : draftTaxAmount > 0
+                    ? [{
+                        taxType: "Tax",
+                        taxPercentage: draftGrossAmount > 0 ? toFormNumber(Number(((draftTaxAmount / draftGrossAmount) * 100).toFixed(2))) : "0",
+                        taxAmount: toFormNumber(draftTaxAmount)
+                    }]
+                    : [];
+
+            const photos = activeJob.photoUrl
+                ? [{
+                    url: activeJob.photoUrl,
+                    publicId: activeJob.photoPublicId || "",
+                    resourceType: (activeJob.photoResourceType || "raw") as "image" | "raw" | "video",
+                    name: activeJob.fileName || "invoice.pdf",
+                    mimeType: activeJob.mimeType || "application/pdf",
+                    hash: activeJob.fileHash || ""
+                }]
+                : [];
+
+            const nextForm: FormState = {
+                ...emptyForm(),
+                billNumber: sanitizeBillNumber(draft?.billNumber) || "",
+                vendorName: draft?.vendorName || "",
+                vendorGst: draft?.vendorGst || "",
+                vendorAddress: draft?.vendorAddress || "",
+                vendorPhone: draft?.vendorPhone || "",
+                billType: normalizeBillType(draft?.billType || "Sale"),
+                date: draft?.date || new Date().toISOString().split("T")[0],
+                products: draftProducts,
+                taxDetails,
+                freightAndForwardingCharges: toFormNumber(draft?.freightAndForwardingCharges || ""),
+                roundOff: toFormNumber(draft?.roundOff || ""),
+                isScanned: true,
+                photos
+            };
+            const totals = recalc(nextForm);
+
+            setEditingId(null);
+            setSelectedId(null);
+            setReviewingJob(activeJob);
+            setParsedCompanies(
+                draft?.parentCompanyDetails || draft?.customerCompanyDetails
+                    ? { parent: draft.parentCompanyDetails, customer: draft.customerCompanyDetails }
+                    : null
+            );
+            setScannedModel(draft?.modelUsed || "");
+            setForm({ ...nextForm, ...totals });
+            setPreviewSrc(activeJob.photoUrl || "");
+            setPreviewLabel(activeJob.fileName || "");
+            setShowCompanySuggestions(false);
+            setShowForm(true);
+        } catch (reviewError: unknown) {
+            setError(reviewError instanceof Error ? reviewError.message : "Failed to load Telegram bill for review.");
+        } finally {
+            setTelegramJobBusyId(null);
+        }
+    };
+
+    const rejectTelegramJob = async (job: TelegramBillJobRecord) => {
+        if (!window.confirm(`Reject Telegram invoice "${job.fileName}"?`)) return;
+        setTelegramJobBusyId(job.id);
+        setError("");
+        try {
+            await updateTelegramJob(job.id, { action: "reject" });
+            setTelegramJobs((current) => current.filter((item) => item.id !== job.id));
+            if (reviewingJob?.id === job.id) closeDetail();
+        } catch (rejectError: unknown) {
+            setError(rejectError instanceof Error ? rejectError.message : "Failed to reject Telegram invoice.");
+        } finally {
+            setTelegramJobBusyId(null);
+        }
+    };
+
+    const retryTelegramJob = async (job: TelegramBillJobRecord) => {
+        setTelegramJobBusyId(job.id);
+        setError("");
+        try {
+            const updated = await updateTelegramJob(job.id, { action: "retry" });
+            setTelegramJobs((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+        } catch (retryError: unknown) {
+            setError(retryError instanceof Error ? retryError.message : "Failed to retry Telegram invoice.");
+        } finally {
+            setTelegramJobBusyId(null);
         }
     };
 
@@ -844,10 +1035,10 @@ export default function BillsPage() {
                 if (companyChanged) {
                     // Delete from old company
                     if (previous.companyId && previous.ledgerEntryId) {
-                         await deleteCompanyLedgerEntry(activeOrg.orgId, previous.companyId, prevLedgerType, previous.ledgerEntryId);
+                        await deleteCompanyLedgerEntry(activeOrg.orgId, previous.companyId, prevLedgerType, previous.ledgerEntryId);
                     }
                     if (previous.companyId && previous.paymentLedgerEntryId) {
-                         await deleteCompanyLedgerEntry(activeOrg.orgId, previous.companyId, prevLedgerType, previous.paymentLedgerEntryId);
+                        await deleteCompanyLedgerEntry(activeOrg.orgId, previous.companyId, prevLedgerType, previous.paymentLedgerEntryId);
                     }
                     // Create in new company
                     const addLedger = await addCompanyLedgerEntry(activeOrg.orgId, payload.companyId, nextLedgerType, ledgerPayload);
@@ -929,6 +1120,20 @@ export default function BillsPage() {
                 });
                 const inventoryResult = await syncInventoryFromBill(activeOrg.orgId, payload, user.uid);
                 if (inventoryResult.error) throw new Error(inventoryResult.error);
+
+                if (reviewingJob) {
+                    const completedJobId = reviewingJob.id;
+                    try {
+                        await updateTelegramJob(completedJobId, {
+                            action: "complete",
+                            billId: addResult.id || "",
+                            billNumber: payload.billNumber
+                        });
+                    } catch (completeErr) {
+                        console.error("Failed to mark Telegram bill job complete:", completeErr);
+                    }
+                    setTelegramJobs((current) => current.filter((item) => item.id !== completedJobId));
+                }
             }
 
             closeDetail();
@@ -1011,8 +1216,108 @@ export default function BillsPage() {
                         </div>
                     </div>
 
+                    {(telegramJobsLoading || telegramJobs.length > 0) && (
+                        <section className="glass-panel" style={{ padding: "18px", display: "grid", gap: "12px" }}>
+                            <div className="section-header-row" style={{ gap: "10px", flexWrap: "wrap" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                                    <Send size={18} color="#229ED9" />
+                                    <div>
+                                        <h2 style={{ fontSize: "1rem", margin: 0 }}>Pending Telegram Bills ({telegramJobs.length})</h2>
+                                        <p style={{ margin: "2px 0 0", fontSize: "0.8rem", opacity: 0.68 }}>
+                                            Review parsed invoices from Telegram before adding them to Bills & Inventory.
+                                        </p>
+                                    </div>
+                                </div>
+                                <button type="button" className="btn-secondary" onClick={() => loadTelegramJobs()} disabled={telegramJobsLoading} style={{ padding: "7px 12px", fontSize: "0.82rem" }}>
+                                    <RefreshCw size={14} style={{ marginRight: "6px" }} />
+                                    {telegramJobsLoading ? "Refreshing..." : "Refresh"}
+                                </button>
+                            </div>
+
+                            {telegramJobs.length === 0 ? (
+                                <div style={{ fontSize: "0.85rem", opacity: 0.7 }}>Checking for pending Telegram bills...</div>
+                            ) : (
+                                <div style={{ display: "grid", gap: "10px" }}>
+                                    {telegramJobs.map((job) => {
+                                        const isBusy = telegramJobBusyId === job.id;
+                                        const warnings = formatReviewWarnings(job.reviewReason);
+                                        const isReady = job.status === "needs_review";
+                                        const isFailed = job.status === "failed";
+                                        const statusLabel = isReady
+                                            ? "Needs Review"
+                                            : isFailed
+                                                ? "Failed"
+                                                : job.status === "processing"
+                                                    ? "Processing"
+                                                    : "Queued";
+                                        const statusStyle = isReady
+                                            ? { background: "rgba(37, 99, 235, 0.12)", color: "#2563eb" }
+                                            : isFailed
+                                                ? { background: "rgba(220, 38, 38, 0.12)", color: "#dc2626" }
+                                                : { background: "rgba(245, 158, 11, 0.14)", color: "#b45309" };
+
+                                        return (
+                                            <div key={job.id} className="list-row-card" style={{ alignItems: "flex-start", gap: "14px", flexWrap: "wrap" }}>
+                                                <div style={{ flex: "1 1 260px", display: "grid", gap: "4px" }}>
+                                                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                                        <span style={{ fontWeight: 700 }}>{job.draft?.billNumber || job.fileName}</span>
+                                                        <span className="status-pill" style={statusStyle}>{statusLabel}</span>
+                                                        {job.draft?.amount ? (
+                                                            <span style={{ fontWeight: 700, fontSize: "0.88rem" }}>{formatCurrencyINR(job.draft.amount)}</span>
+                                                        ) : null}
+                                                    </div>
+                                                    <div style={{ fontSize: "0.84rem", opacity: 0.78 }}>
+                                                        {job.draft?.vendorName ? `${job.draft.vendorName} • ` : ""}
+                                                        {job.draft?.date ? `${job.draft.date} • ` : ""}
+                                                        {job.fileName}
+                                                    </div>
+                                                    {isFailed && job.error && (
+                                                        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#dc2626", fontSize: "0.8rem" }}>
+                                                            <AlertCircle size={14} /> {job.error}
+                                                        </div>
+                                                    )}
+                                                    {isReady && warnings.length > 0 && (
+                                                        <div style={{ fontSize: "0.78rem", opacity: 0.72 }}>
+                                                            {warnings.join(" • ")}
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                                                    {job.photoUrl && (
+                                                        <a className="btn-secondary" href={job.photoUrl} target="_blank" rel="noreferrer" style={{ padding: "7px 11px", fontSize: "0.82rem" }}>
+                                                            <FileText size={14} style={{ marginRight: "5px" }} /> Open PDF
+                                                        </a>
+                                                    )}
+                                                    {isReady && (
+                                                        <>
+                                                            <button type="button" className="btn-secondary" onClick={() => retryTelegramJob(job)} disabled={isBusy} style={{ padding: "7px 11px", fontSize: "0.82rem" }}>
+                                                                <RefreshCw size={13} style={{ marginRight: "5px" }} /> {isBusy ? "Parsing..." : "Re-parse"}
+                                                            </button>
+                                                            <button type="button" className="btn-primary" onClick={() => openTelegramReview(job)} disabled={isBusy} style={{ padding: "7px 12px", fontSize: "0.82rem" }}>
+                                                                {isBusy ? "Loading..." : "Review & Approve"}
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                    {isFailed && (
+                                                        <button type="button" className="btn-primary" onClick={() => retryTelegramJob(job)} disabled={isBusy} style={{ padding: "7px 12px", fontSize: "0.82rem" }}>
+                                                            {isBusy ? "Retrying..." : "Retry"}
+                                                        </button>
+                                                    )}
+                                                    <button type="button" className="btn-secondary" onClick={() => rejectTelegramJob(job)} disabled={isBusy} style={{ padding: "7px 11px", fontSize: "0.82rem", color: "#dc2626" }}>
+                                                        Reject
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </section>
+                    )}
+
                     <section className="glass-panel bills-list-section" style={{ padding: 0 }}>
-                            <div className="bills-search-header" style={{ padding: "18px", borderBottom: "1px solid var(--border-color)", display: "grid", gap: "14px" }}>
+                        <div className="bills-search-header" style={{ padding: "18px", borderBottom: "1px solid var(--border-color)", display: "grid", gap: "14px" }}>
                             <div className="bills-search-row">
                                 <div className="search-box">
                                     <Search size={16} />
@@ -1023,68 +1328,68 @@ export default function BillsPage() {
                                 </button>
                             </div>
                             <div className="bills-desktop-filter-controls">
-                            <div className="workspace-toolbar">
-                                <div className="workspace-filter-pill">
-                                    <Filter size={16} />
-                                    {(["All", "Purchase", "Sale"] as BillFilter[]).map((option) => (
-                                        <button
-                                            key={option}
-                                            type="button"
-                                            className={`company-tab ${billFilter === option ? "active" : ""}`}
-                                            onClick={() => setBillFilter(option)}
-                                        >
-                                            {option}
-                                        </button>
-                                    ))}
+                                <div className="workspace-toolbar">
+                                    <div className="workspace-filter-pill">
+                                        <Filter size={16} />
+                                        {(["All", "Purchase", "Sale"] as BillFilter[]).map((option) => (
+                                            <button
+                                                key={option}
+                                                type="button"
+                                                className={`company-tab ${billFilter === option ? "active" : ""}`}
+                                                onClick={() => setBillFilter(option)}
+                                            >
+                                                {option}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <div style={{ minWidth: "220px", width: "100%", maxWidth: "280px" }}>
+                                        <label className="section-label">Sort By</label>
+                                        <select className="input-field" value={billSort} onChange={(e) => setBillSort(e.target.value as BillSort)}>
+                                            <option value="dateDesc">Date: Newest first</option>
+                                            <option value="dateAsc">Date: Oldest first</option>
+                                            <option value="billNumber">Bill Number</option>
+                                            <option value="companyName">Company Name</option>
+                                        </select>
+                                    </div>
                                 </div>
-                                <div style={{ minWidth: "220px", width: "100%", maxWidth: "280px" }}>
-                                    <label className="section-label">Sort By</label>
-                                    <select className="input-field" value={billSort} onChange={(e) => setBillSort(e.target.value as BillSort)}>
-                                        <option value="dateDesc">Date: Newest first</option>
-                                        <option value="dateAsc">Date: Oldest first</option>
-                                        <option value="billNumber">Bill Number</option>
-                                        <option value="companyName">Company Name</option>
-                                    </select>
+
+                                <div style={{ display: "flex", gap: "12px", alignItems: "flex-end", flexWrap: "wrap", borderTop: "1px solid var(--border-color)", paddingTop: "12px" }}>
+                                    <div style={{ minWidth: "140px", flex: 1 }}>
+                                        <label className="section-label">From Date</label>
+                                        <input type="date" className="input-field" value={fromDate} onClick={openNativeDatePicker} onChange={(e) => setFromDate(e.target.value)} />
+                                    </div>
+                                    <div style={{ minWidth: "140px", flex: 1 }}>
+                                        <label className="section-label">To Date</label>
+                                        <input type="date" className="input-field" value={toDate} onClick={openNativeDatePicker} onChange={(e) => setToDate(e.target.value)} />
+                                    </div>
+                                    {(fromDate || toDate) && (
+                                        <button type="button" className="btn-secondary" onClick={() => { setFromDate(""); setToDate(""); }} style={{ height: "38px" }}>Clear Dates</button>
+                                    )}
                                 </div>
-                            </div>
-                            
-                            <div style={{ display: "flex", gap: "12px", alignItems: "flex-end", flexWrap: "wrap", borderTop: "1px solid var(--border-color)", paddingTop: "12px" }}>
-                                <div style={{ minWidth: "140px", flex: 1 }}>
-                                    <label className="section-label">From Date</label>
-                                    <input type="date" className="input-field" value={fromDate} onClick={openNativeDatePicker} onChange={(e) => setFromDate(e.target.value)} />
-                                </div>
-                                <div style={{ minWidth: "140px", flex: 1 }}>
-                                    <label className="section-label">To Date</label>
-                                    <input type="date" className="input-field" value={toDate} onClick={openNativeDatePicker} onChange={(e) => setToDate(e.target.value)} />
-                                </div>
-                                {(fromDate || toDate) && (
-                                    <button type="button" className="btn-secondary" onClick={() => { setFromDate(""); setToDate(""); }} style={{ height: "38px" }}>Clear Dates</button>
-                                )}
-                            </div>
                             </div>
                         </div>
                         <div className="bills-virtual-list">
                             {loading ? <div style={{ padding: "24px" }}>Loading bills...</div> : filtered.length === 0 ? <div style={{ padding: "24px", opacity: 0.7 }}>No bills found.</div> : (
-                            <Virtuoso
-                                useWindowScroll
-                                data={filtered}
-                                overscan={400}
-                                itemContent={(_, bill) => (
-                                <button type="button" className="workspace-list-row" onClick={() => openSelected(bill.id || null)}>
-                                    <div>
-                                        <div style={{ fontWeight: 700 }}>{bill.billNumber || bill.id}</div>
-                                        <div style={{ opacity: 0.76 }}>{bill.vendorName}</div>
-                                        <div style={{ opacity: 0.62, fontSize: "0.86rem" }}>
-                                            {bill.date ? new Date(bill.date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "No bill date"}
-                                        </div>
-                                    </div>
-                                    <div style={{ textAlign: "right" }}>
-                                        <div className="status-pill" style={{ background: bill.billType === "Sale" ? "rgba(22,163,74,.12)" : "rgba(220,38,38,.12)", color: bill.billType === "Sale" ? "#15803d" : "#dc2626" }}>{bill.billType}</div>
-                                        <div style={{ marginTop: "8px", fontWeight: 700 }}>{formatCurrencyINR(bill.amount)}</div>
-                                    </div>
-                                </button>
-                                )}
-                            />
+                                <Virtuoso
+                                    useWindowScroll
+                                    data={filtered}
+                                    overscan={400}
+                                    itemContent={(_, bill) => (
+                                        <button type="button" className="workspace-list-row" onClick={() => openSelected(bill.id || null)}>
+                                            <div>
+                                                <div style={{ fontWeight: 700 }}>{bill.billNumber || bill.id}</div>
+                                                <div style={{ opacity: 0.76 }}>{bill.vendorName}</div>
+                                                <div style={{ opacity: 0.62, fontSize: "0.86rem" }}>
+                                                    {bill.date ? new Date(bill.date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "No bill date"}
+                                                </div>
+                                            </div>
+                                            <div style={{ textAlign: "right" }}>
+                                                <div className="status-pill" style={{ background: bill.billType === "Sale" ? "rgba(22,163,74,.12)" : "rgba(220,38,38,.12)", color: bill.billType === "Sale" ? "#15803d" : "#dc2626" }}>{bill.billType}</div>
+                                                <div style={{ marginTop: "8px", fontWeight: 700 }}>{formatCurrencyINR(bill.amount)}</div>
+                                            </div>
+                                        </button>
+                                    )}
+                                />
                             )}
                         </div>
                     </section>
@@ -1144,11 +1449,30 @@ export default function BillsPage() {
                         <form onSubmit={saveBill} style={{ display: "grid", gap: "16px" }}>
                             <div className="section-header-row">
                                 <div>
-                                    <p className="section-kicker">{editingId ? "Edit Bill" : "New Bill"}</p>
-                                    <h2 className="section-title">{editingId ? form.billNumber || "Update bill" : "Add bill"}</h2>
+                                    <p className="section-kicker">{editingId ? "Edit Bill" : reviewingJob ? "Telegram Bill Review" : "New Bill"}</p>
+                                    <h2 className="section-title">{editingId ? form.billNumber || "Update bill" : reviewingJob ? (form.billNumber || reviewingJob.fileName) : "Add bill"}</h2>
                                 </div>
                                 <button type="button" className="panel-icon-btn" onClick={closeDetail}><X size={18} /></button>
                             </div>
+
+                            {reviewingJob && (
+                                <div style={{ padding: "12px 14px", borderRadius: "10px", background: "rgba(37, 99, 235, 0.08)", border: "1px solid rgba(37, 99, 235, 0.22)", fontSize: "0.84rem", display: "grid", gap: "6px" }}>
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                                        <strong>Imported from Telegram: {reviewingJob.fileName}</strong>
+                                        <button type="button" className="btn-secondary" onClick={() => rejectTelegramJob(reviewingJob)} disabled={telegramJobBusyId === reviewingJob.id} style={{ padding: "5px 10px", fontSize: "0.78rem", color: "#dc2626" }}>
+                                            Reject Draft
+                                        </button>
+                                    </div>
+                                    {formatReviewWarnings(reviewingJob.reviewReason).length > 0 && (
+                                        <div style={{ opacity: 0.85 }}>
+                                            {formatReviewWarnings(reviewingJob.reviewReason).join(" • ")}
+                                        </div>
+                                    )}
+                                    <div style={{ opacity: 0.72 }}>
+                                        Verify all fields (or click Scan &amp; Auto-Fill above), then click <strong>Save Bill</strong> to approve and add to the database.
+                                    </div>
+                                </div>
+                            )}
 
                             <div className="bill-section">
                                 <div className="section-header-row" style={{ flexWrap: "wrap", gap: "10px" }}>

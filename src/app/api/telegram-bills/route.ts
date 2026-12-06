@@ -40,6 +40,7 @@ export async function POST(request: NextRequest) {
   const linkData = link.data()!;
   if (message?.text === "/org") { await chooseOrg(chatId, linkData.uid); return NextResponse.json({ ok: true }); }
   if (update.callback_query?.data?.startsWith("org:")) {
+    await fetch(`${api()}/answerCallbackQuery`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callback_query_id: update.callback_query.id }) });
     const orgId = update.callback_query.data.slice(4);
     const allowed = (await getLinkedOrganizations(linkData.uid)).some((org) => org.orgId === orgId);
     if (!allowed) await reply(chatId, "You no longer have access to that organization.");

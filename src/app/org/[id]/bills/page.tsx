@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso } from "react-virtuoso";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Cpu, Edit, FileText, Filter, Plus, Search, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Cpu, Edit, FileText, Filter, Plus, Search, SlidersHorizontal, Sparkles, Trash2, Upload, X, XCircle } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useOrg } from "@/context/OrgContext";
 import { addBillItem, BillItem, BillTaxDetail, deleteBillItem, subscribeToBills, updateBillItem } from "@/utils/firebaseHelpers/bills";
@@ -23,10 +23,17 @@ import { formatCurrencyINR } from "@/utils/formatters";
 import { scanReceipt } from "@/utils/geminiScanner";
 import { compressImageForUpload } from "@/utils/imageCompressor";
 import { openNativeDatePicker } from "@/utils/nativeDatePicker";
+import { verifyFirstBillPhotoOrg } from "@/utils/orgBillMatch";
 
 type FormState = Partial<BillItem> & { vendorGst?: string; vendorAddress?: string; vendorPhone?: string };
 type BillFilter = "All" | "Purchase" | "Sale";
 type BillSort = "dateDesc" | "dateAsc" | "billNumber" | "companyName";
+type OrgCheckState = {
+    status: "idle" | "checking" | "matched" | "mismatch" | "error";
+    checkedKey: string;
+    matchedText?: string;
+    detectedOrgName?: string;
+};
 
 const DECIMAL_INPUT_PATTERN = /^\d*(\.\d*)?$/;
 const SIGNED_DECIMAL_INPUT_PATTERN = /^-?\d*(\.\d*)?$/;
@@ -204,6 +211,9 @@ export default function BillsPage() {
     const [currentModel, setCurrentModel] = useState("");
     const [scannedModel, setScannedModel] = useState("");
     const [showCompanySuggestions, setShowCompanySuggestions] = useState(false);
+    const [orgCheck, setOrgCheck] = useState<OrgCheckState>({ status: "idle", checkedKey: "" });
+    const orgCheckSeqRef = useRef(0);
+    const orgCheckStartedKeyRef = useRef("");
 
     useEffect(() => {
         if (!activeOrg || !user) return;
@@ -241,6 +251,50 @@ export default function BillsPage() {
         document.addEventListener("mousedown", onPointerDown);
         return () => document.removeEventListener("mousedown", onPointerDown);
     }, []);
+
+    const firstBillPhoto = form.photos?.[0];
+    const firstBillPhotoKey = firstBillPhoto
+        ? (firstBillPhoto.hash || firstBillPhoto.url || firstBillPhoto.name || "")
+        : "";
+    const orgCheckTargetKey = showForm && !editingId && firstBillPhotoKey && activeOrg?.name
+        ? `${activeOrg.orgId || activeOrg.name}:${firstBillPhotoKey}`
+        : "";
+
+    useEffect(() => {
+        if (!orgCheckTargetKey || !firstBillPhoto || !activeOrg?.name) {
+            orgCheckSeqRef.current += 1;
+            orgCheckStartedKeyRef.current = "";
+            setOrgCheck((current) => (current.status === "idle" && current.checkedKey === "" ? current : { status: "idle", checkedKey: "" }));
+            return;
+        }
+
+        // Only verify when the first bill photo (or active org) changes; adding pages 2+ is ignored.
+        if (orgCheckStartedKeyRef.current === orgCheckTargetKey) {
+            return;
+        }
+
+        orgCheckStartedKeyRef.current = orgCheckTargetKey;
+        const seq = ++orgCheckSeqRef.current;
+        setOrgCheck({ status: "checking", checkedKey: orgCheckTargetKey });
+
+        verifyFirstBillPhotoOrg(firstBillPhoto, {
+            name: String(activeOrg.name || ""),
+            gst: String(activeOrg.gst || "")
+        })
+            .then((result) => {
+                if (seq !== orgCheckSeqRef.current) return;
+                setOrgCheck({
+                    status: result.matched ? "matched" : "mismatch",
+                    checkedKey: orgCheckTargetKey,
+                    matchedText: result.matchedText,
+                    detectedOrgName: result.detectedOrgName
+                });
+            })
+            .catch(() => {
+                if (seq !== orgCheckSeqRef.current) return;
+                setOrgCheck({ status: "error", checkedKey: orgCheckTargetKey });
+            });
+    }, [orgCheckTargetKey, firstBillPhoto, activeOrg?.name, activeOrg?.gst]);
 
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
@@ -322,6 +376,9 @@ export default function BillsPage() {
     };
 
     const openNew = () => {
+        orgCheckSeqRef.current += 1;
+        orgCheckStartedKeyRef.current = "";
+        setOrgCheck({ status: "idle", checkedKey: "" });
         setEditingId(null);
         setSelectedId(null);
         setForm(emptyForm());
@@ -334,6 +391,9 @@ export default function BillsPage() {
     };
 
     const closeDetail = () => {
+        orgCheckSeqRef.current += 1;
+        orgCheckStartedKeyRef.current = "";
+        setOrgCheck({ status: "idle", checkedKey: "" });
         setShowForm(false);
         setEditingId(null);
         setSelectedId(null);
@@ -346,6 +406,9 @@ export default function BillsPage() {
     };
 
     const openEdit = (bill: BillItem) => {
+        orgCheckSeqRef.current += 1;
+        orgCheckStartedKeyRef.current = "";
+        setOrgCheck({ status: "idle", checkedKey: "" });
         setSelectedId(null);
         setEditingId(bill.id || null);
         setForm({
@@ -1240,6 +1303,78 @@ export default function BillsPage() {
                                         }}>
                                             {scannedModel}
                                         </span>
+                                    </div>
+                                )}
+                                {!editingId && orgCheck.status !== "idle" && (
+                                    <div
+                                        role="status"
+                                        aria-live="polite"
+                                        style={{
+                                            marginTop: "12px",
+                                            padding: "9px 14px",
+                                            borderRadius: "8px",
+                                            fontSize: "0.825rem",
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: "8px",
+                                            flexWrap: "wrap",
+                                            background: orgCheck.status === "matched"
+                                                ? "rgba(22, 163, 74, 0.08)"
+                                                : orgCheck.status === "mismatch"
+                                                    ? "rgba(220, 38, 38, 0.08)"
+                                                    : "rgba(37, 99, 235, 0.06)",
+                                            border: orgCheck.status === "matched"
+                                                ? "1px solid rgba(22, 163, 74, 0.25)"
+                                                : orgCheck.status === "mismatch"
+                                                    ? "1px solid rgba(220, 38, 38, 0.28)"
+                                                    : "1px solid rgba(37, 99, 235, 0.2)",
+                                            color: orgCheck.status === "matched"
+                                                ? "#15803d"
+                                                : orgCheck.status === "mismatch"
+                                                    ? "#dc2626"
+                                                    : "var(--text-muted)"
+                                        }}
+                                    >
+                                        {orgCheck.status === "checking" && (
+                                            <>
+                                                <div
+                                                    className="spinner-small"
+                                                    style={{
+                                                        width: "15px",
+                                                        height: "15px",
+                                                        border: "2px solid var(--primary-color)",
+                                                        borderTopColor: "transparent",
+                                                        borderRadius: "50%",
+                                                        animation: "spin 0.8s linear infinite",
+                                                        flexShrink: 0
+                                                    }}
+                                                />
+                                                <span>Checking organization on first bill photo...</span>
+                                            </>
+                                        )}
+                                        {orgCheck.status === "matched" && (
+                                            <>
+                                                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                                                <span style={{ fontWeight: 600 }}>
+                                                    Org name found: {activeOrg?.name}
+                                                </span>
+                                            </>
+                                        )}
+                                        {orgCheck.status === "mismatch" && (
+                                            <>
+                                                <XCircle size={16} style={{ flexShrink: 0 }} />
+                                                <span style={{ fontWeight: 600 }}>
+                                                    {orgCheck.detectedOrgName
+                                                        ? `Org name not found (found: ${orgCheck.detectedOrgName})`
+                                                        : `Org name not found: ${activeOrg?.name}`}
+                                                </span>
+                                            </>
+                                        )}
+                                        {orgCheck.status === "error" && (
+                                            <span style={{ fontSize: "0.8rem" }}>
+                                                Could not verify organization from first bill photo.
+                                            </span>
+                                        )}
                                     </div>
                                 )}
                                 <input ref={fileRef} type="file" multiple accept=".png,.jpg,.jpeg,.webp,.pdf,image/png,image/jpeg,image/webp,application/pdf" style={{ display: "none" }} onChange={onFile} />
